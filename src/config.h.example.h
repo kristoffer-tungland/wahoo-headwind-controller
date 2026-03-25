@@ -7,12 +7,12 @@
  * ============================================================ */
 
 /* --- WiFi --- */
-#define CONFIG_WIFI_SSID                "your_wifi_ssid"
-#define CONFIG_WIFI_PASSWORD            "your_wifi_password"
+#define CONFIG_WIFI_SSID                "YourWiFiSSID"
+#define CONFIG_WIFI_PASSWORD            "YourWiFiPassword"
 #define CONFIG_WIFI_RECONNECT_DELAY_MS  3000
 
 /* --- MQTT Broker --- */
-#define CONFIG_MQTT_BROKER_HOST         "192.168.1.100"
+#define CONFIG_MQTT_BROKER_HOST         "192.168.1.XX"
 #define CONFIG_MQTT_BROKER_PORT         1883
 #define CONFIG_MQTT_USERNAME            ""
 #define CONFIG_MQTT_PASSWORD            ""
