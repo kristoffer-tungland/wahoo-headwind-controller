@@ -250,7 +250,7 @@ static void publish_ha_discovery(void)
         "\"payload_available\":\"connected\","
         "\"payload_not_available\":\"disconnected\"";
 
-    char payload[768];
+    char payload[1024];
 
     /* BLE state sensor */
     snprintf(payload, sizeof(payload),
@@ -261,16 +261,7 @@ static void publish_ha_discovery(void)
     esp_mqtt_client_publish(s_mqtt_client,
         "homeassistant/sensor/headwind_ble/config", payload, 0, 1, 1);
 
-    /* Mode sensor */
-    snprintf(payload, sizeof(payload),
-        "{\"name\":\"Headwind Mode\","
-        "\"unique_id\":\"headwind_mode\","
-        "\"state_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/state/mode\","
-        "%s,%s}", avail, dev);
-    esp_mqtt_client_publish(s_mqtt_client,
-        "homeassistant/sensor/headwind_mode/config", payload, 0, 1, 1);
-
-    /* Raw notification sensor */
+    /* Raw notification sensor (diagnostic) */
     snprintf(payload, sizeof(payload),
         "{\"name\":\"Headwind Raw Notify\","
         "\"unique_id\":\"headwind_raw\","
@@ -279,49 +270,29 @@ static void publish_ha_discovery(void)
     esp_mqtt_client_publish(s_mqtt_client,
         "homeassistant/sensor/headwind_raw/config", payload, 0, 1, 1);
 
-    /* Heart-rate switch */
-    snprintf(payload, sizeof(payload),
-        "{\"name\":\"Headwind Heart Rate\","
-        "\"unique_id\":\"headwind_heartrate\","
-        "\"command_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/command/mode\","
-        "\"state_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/state/mode\","
-        "\"payload_on\":\"heart_rate\","
-        "\"payload_off\":\"off\","
-        "\"state_on\":\"heart_rate\","
-        "%s,%s}", avail, dev);
+    /* Remove previously published entities that are no longer needed */
     esp_mqtt_client_publish(s_mqtt_client,
-        "homeassistant/switch/headwind_heartrate/config", payload, 0, 1, 1);
-
-    /* Off button */
-    snprintf(payload, sizeof(payload),
-        "{\"name\":\"Headwind Off\","
-        "\"unique_id\":\"headwind_off_btn\","
-        "\"command_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/command/power\","
-        "\"payload_press\":\"OFF\","
-        "%s,%s}", avail, dev);
+        "homeassistant/sensor/headwind_mode/config",      "", 0, 1, 1);
     esp_mqtt_client_publish(s_mqtt_client,
-        "homeassistant/button/headwind_off/config", payload, 0, 1, 1);
-
-    /* Manual speed number (0-100, step 20) */
-    snprintf(payload, sizeof(payload),
-        "{\"name\":\"Headwind Speed\","
-        "\"unique_id\":\"headwind_speed\","
-        "\"command_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/command/speed\","
-        "\"state_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/state/speed\","
-        "\"min\":0,\"max\":100,\"step\":20,"
-        "%s,%s}", avail, dev);
+        "homeassistant/switch/headwind_heartrate/config", "", 0, 1, 1);
     esp_mqtt_client_publish(s_mqtt_client,
-        "homeassistant/number/headwind_speed/config", payload, 0, 1, 1);
+        "homeassistant/button/headwind_off/config",       "", 0, 1, 1);
+    esp_mqtt_client_publish(s_mqtt_client,
+        "homeassistant/number/headwind_speed/config",     "", 0, 1, 1);
 
-    /* Fan entity (optional, maps power + speed) */
+    /* Fan entity — on/off, preset modes (heart_rate/speed/manual), manual speed */
     snprintf(payload, sizeof(payload),
         "{\"name\":\"Headwind Fan\","
         "\"unique_id\":\"headwind_fan\","
         "\"command_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/command/power\","
-        "\"state_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/state/mode\","
         "\"payload_on\":\"ON\","
         "\"payload_off\":\"OFF\","
-        "\"state_value_template\":\"{%% if value == 'off' or value == 'unknown' %%}OFF{%% else %%}ON{%% endif %%}\","
+        "\"state_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/state/mode\","
+        "\"state_value_template\":\"{%% if value in ['off','unknown','sleep'] %%}OFF{%% else %%}ON{%% endif %%}\","
+        "\"preset_modes\":[\"heart_rate\",\"speed\",\"manual\"],"
+        "\"preset_mode_command_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/command/mode\","
+        "\"preset_mode_state_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/state/mode\","
+        "\"preset_mode_value_template\":\"{%% if value in ['heart_rate','speed','manual'] %%}{{ value }}{%% endif %%}\","
         "\"percentage_command_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/command/speed\","
         "\"percentage_state_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/state/speed\","
         "\"speed_range_min\":20,\"speed_range_max\":100,"
