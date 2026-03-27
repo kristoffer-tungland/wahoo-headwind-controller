@@ -21,16 +21,15 @@ ESP32 firmware that controls a **Wahoo Headwind** fan over BLE and exposes contr
 
 ```
 src/
-  main.c       — Full firmware (WiFi, MQTT, BLE, protocol, HA discovery)
-  config.h     — All user-configurable settings (edit before flashing)
+  main.c            — Full firmware (WiFi, MQTT, BLE, protocol, HA discovery)
+  app_config.h/c    — Runtime config stored in NVS (WiFi, MQTT, MAC)
+  captive_portal.h/c — AP mode + HTTP config page + DNS redirect
+  config.h          — Non-secret defaults (delays, log level)
   CMakeLists.txt
 CMakeLists.txt
 platformio.ini
 specs/
-  spec.md      — Original project specification
-examples/
-  example.ino  — Arduino BLE reference (not used in firmware)
-  example2.java — nRF/Embassy BLE reference (not used in firmware)
+  spec.md           — Original project specification
 ```
 
 ---
@@ -43,28 +42,7 @@ examples/
 2. Install the [ESP-IDF extension](https://marketplace.visualstudio.com/items?itemName=espressif.esp-idf-extension)
 3. Run **ESP-IDF: Configure ESP-IDF Extension** and install ESP-IDF 5.x
 
-### 2. Configure the firmware
-
-Edit **`src/config.h`** before building:
-
-```c
-/* WiFi */
-#define CONFIG_WIFI_SSID       "your_wifi_ssid"
-#define CONFIG_WIFI_PASSWORD   "your_wifi_password"
-
-/* MQTT broker */
-#define CONFIG_MQTT_BROKER_HOST  "192.168.1.100"
-#define CONFIG_MQTT_BROKER_PORT  1883
-#define CONFIG_MQTT_USERNAME     ""   /* leave empty if no auth */
-#define CONFIG_MQTT_PASSWORD     ""
-#define CONFIG_MQTT_CLIENT_ID    "esp32-headwind"
-#define CONFIG_MQTT_TOPIC_PREFIX "headwind"
-
-/* Wahoo Headwind MAC address — bytes in wire order */
-#define HEADWIND_MAC_BYTES  { 0xE0, 0x8C, 0xA0, 0xAA, 0xAC, 0xE0 }
-```
-
-### 3. Build and flash
+### 2. Build and flash
 
 **Via VS Code command palette** (`Ctrl+Shift+P`):
 
@@ -78,6 +56,26 @@ Edit **`src/config.h`** before building:
 idf.py build
 idf.py -p COM3 flash monitor   # replace COM3 with your port
 ```
+
+No manual editing of any source file is required before flashing.
+
+### 3. Configure the device (captive portal)
+
+On **first boot** (or after a factory reset) the device starts a WiFi access point:
+
+1. On your phone or computer, open WiFi settings and connect to **`Headwind-Setup`** (open network, no password).
+2. A configuration page should open automatically. If it doesn't, navigate to **http://192.168.4.1/** in a browser.
+3. Fill in:
+   - **WiFi** SSID and password
+   - **MQTT** broker host/IP, port, and optional credentials
+   - **MQTT** client ID and topic prefix (defaults work for most setups)
+   - **Headwind MAC address** (find it in the Wahoo app or on the fan label, e.g. `E0:8C:A0:AA:AC:E0`)
+4. Tap **Save & Connect**.  
+   The device saves the settings to flash and restarts. You can now reconnect to your regular WiFi network.
+
+### 4. Factory reset
+
+Hold the **BOOT button** (GPIO 0) for **3 seconds** at power-on to erase the stored configuration. The device will restart in captive-portal mode so you can reconfigure it.
 
 ---
 
@@ -107,6 +105,8 @@ idf.py -p COM3 flash monitor   # replace COM3 with your port
 | `headwind/state/last_command` | e.g. `04020000` | Last command sent (hex) |
 | `headwind/state/last_result` | `ok` `write_failed` `not_connected` `service_not_found` `char_not_found` `notify_register_failed` | Result of last operation |
 
+> The topic prefix `headwind` is the default and can be changed during captive-portal setup.
+
 ---
 
 ## Home Assistant integration
@@ -120,10 +120,6 @@ Entities created:
 | Entity | Type | Notes |
 |---|---|---|
 | Wahoo Headwind Fan | `fan` | Power + speed percentage |
-| Headwind Heart Rate | `switch` | On = heart rate mode, Off = off |
-| Headwind Off | `button` | Press to turn fan off |
-| Headwind Speed | `number` | 0–100, step 20 |
-| Headwind Mode | `sensor` | Current mode string |
 | Headwind BLE State | `sensor` | BLE connection state |
 | Headwind Raw Notify | `sensor` | Last raw notification hex |
 
@@ -200,11 +196,13 @@ mqtt:
 
 | Symptom | Check |
 |---|---|
-| Fan not found | Verify `HEADWIND_MAC_BYTES` in `config.h`. The Headwind may advertise as a random address — the firmware handles both public and random types. |
+| Config page not opening | After connecting to `Headwind-Setup`, navigate manually to http://192.168.4.1/ |
+| Fan not found | Verify the MAC address entered in the config page. The Headwind may advertise as a random address — the firmware handles both public and random types. |
 | Commands ignored | Check `headwind/state/ble` — must be `connected`. Check `headwind/state/last_result`. |
-| MQTT not connecting | Verify broker host/port/credentials. Check that broker allows unauthenticated clients if username is empty. |
-| Build error: missing component | Ensure ESP-IDF 5.x is active and the `bt` / `mqtt` components are available. |
+| MQTT not connecting | Verify broker host/port/credentials. Check that broker allows unauthenticated clients if username is left empty. |
+| Build error: missing component | Ensure ESP-IDF 5.x is active and the `bt` / `mqtt` / `esp_http_server` components are available. |
 | Notifications not received | BLE requires CCCD write after `register_for_notify` — this is done automatically. Check serial monitor for `Notifications enabled — BLE READY`. |
+| Need to change settings | Hold BOOT button for 3 s at power-on to trigger a factory reset and restart in captive-portal mode. |
 
 ---
 

@@ -6,7 +6,14 @@
  *
  * Framework : ESP-IDF 5.x
  * Board     : ESP32-WROOM-32 (esp32dev / upesy_wroom)
- * Edit      : src/config.h  to set WiFi, MQTT and MAC address.
+ *
+ * On first boot (or after a factory reset) the device starts a
+ * WiFi soft-AP "Headwind-Setup".  Connect to that network and open
+ * http://192.168.4.1/ to configure WiFi, MQTT and the fan MAC
+ * address.  Settings are stored in NVS and survive reboots.
+ *
+ * Factory reset: hold the BOOT button (GPIO 0) for
+ * CONFIG_FACTORY_RESET_HOLD_MS milliseconds at power-on.
  * ============================================================ */
 
 #include <stdio.h>
@@ -26,6 +33,7 @@
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "esp_netif.h"
+#include "driver/gpio.h"
 
 #include "esp_bt.h"
 #include "esp_bt_main.h"
@@ -35,6 +43,13 @@
 #include "mqtt_client.h"
 
 #include "config.h"
+#include "app_config.h"
+#include "captive_portal.h"
+
+/* ============================================================
+ * Runtime configuration (loaded from NVS in app_main)
+ * ============================================================ */
+static app_config_t g_cfg;
 
 /* ============================================================
  * Log tags
@@ -109,7 +124,7 @@ static TimerHandle_t s_ble_reconnect_timer = NULL;
 static headwind_mode_t s_current_mode  = MODE_UNKNOWN;
 static uint8_t         s_current_speed = 0;
 
-static const uint8_t s_headwind_mac[6] = HEADWIND_MAC_BYTES;
+static uint8_t s_headwind_mac[6];
 
 static esp_ble_scan_params_t s_scan_params = {
     .scan_type          = BLE_SCAN_TYPE_ACTIVE,
@@ -210,7 +225,7 @@ static void mqtt_pub(const char *suffix, const char *payload, int retain)
 {
     if (!s_mqtt_connected || s_mqtt_client == NULL) return;
     char topic[128];
-    snprintf(topic, sizeof(topic), "%s/%s", CONFIG_MQTT_TOPIC_PREFIX, suffix);
+    snprintf(topic, sizeof(topic), "%s/%s", g_cfg.mqtt_topic_prefix, suffix);
     esp_mqtt_client_publish(s_mqtt_client, topic, payload, 0, 1, retain);
 }
 
@@ -237,6 +252,8 @@ static void pub_mode(headwind_mode_t mode, uint8_t speed)
  * ============================================================ */
 static void publish_ha_discovery(void)
 {
+    const char *pfx = g_cfg.mqtt_topic_prefix;
+
     /* Shared device object */
     const char *dev =
         "\"device\":{"
@@ -245,10 +262,12 @@ static void publish_ha_discovery(void)
         "\"model\":\"Headwind\","
         "\"manufacturer\":\"Wahoo\"}";
 
-    const char *avail =
-        "\"availability_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/state/mqtt\","
+    char avail[256];
+    snprintf(avail, sizeof(avail),
+        "\"availability_topic\":\"%s/state/mqtt\","
         "\"payload_available\":\"connected\","
-        "\"payload_not_available\":\"disconnected\"";
+        "\"payload_not_available\":\"disconnected\"",
+        pfx);
 
     char payload[1024];
 
@@ -256,8 +275,8 @@ static void publish_ha_discovery(void)
     snprintf(payload, sizeof(payload),
         "{\"name\":\"Headwind BLE State\","
         "\"unique_id\":\"headwind_ble_state\","
-        "\"state_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/state/ble\","
-        "%s,%s}", avail, dev);
+        "\"state_topic\":\"%s/state/ble\","
+        "%s,%s}", pfx, avail, dev);
     esp_mqtt_client_publish(s_mqtt_client,
         "homeassistant/sensor/headwind_ble/config", payload, 0, 1, 1);
 
@@ -265,8 +284,8 @@ static void publish_ha_discovery(void)
     snprintf(payload, sizeof(payload),
         "{\"name\":\"Headwind Raw Notify\","
         "\"unique_id\":\"headwind_raw\","
-        "\"state_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/state/raw\","
-        "%s,%s}", avail, dev);
+        "\"state_topic\":\"%s/state/raw\","
+        "%s,%s}", pfx, avail, dev);
     esp_mqtt_client_publish(s_mqtt_client,
         "homeassistant/sensor/headwind_raw/config", payload, 0, 1, 1);
 
@@ -284,19 +303,20 @@ static void publish_ha_discovery(void)
     snprintf(payload, sizeof(payload),
         "{\"name\":\"Headwind Fan\","
         "\"unique_id\":\"headwind_fan\","
-        "\"command_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/command/power\","
+        "\"command_topic\":\"%s/command/power\","
         "\"payload_on\":\"ON\","
         "\"payload_off\":\"OFF\","
-        "\"state_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/state/mode\","
+        "\"state_topic\":\"%s/state/mode\","
         "\"state_value_template\":\"{%% if value in ['off','unknown','sleep'] %%}OFF{%% else %%}ON{%% endif %%}\","
         "\"preset_modes\":[\"heart_rate\",\"speed\",\"manual\"],"
-        "\"preset_mode_command_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/command/mode\","
-        "\"preset_mode_state_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/state/mode\","
+        "\"preset_mode_command_topic\":\"%s/command/mode\","
+        "\"preset_mode_state_topic\":\"%s/state/mode\","
         "\"preset_mode_value_template\":\"{%% if value in ['heart_rate','speed','manual'] %%}{{ value }}{%% endif %%}\","
-        "\"percentage_command_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/command/speed\","
-        "\"percentage_state_topic\":\"" CONFIG_MQTT_TOPIC_PREFIX "/state/speed\","
+        "\"percentage_command_topic\":\"%s/command/speed\","
+        "\"percentage_state_topic\":\"%s/state/speed\","
         "\"speed_range_min\":20,\"speed_range_max\":100,"
-        "%s,%s}", avail, dev);
+        "%s,%s}",
+        pfx, pfx, pfx, pfx, pfx, pfx, avail, dev);
     esp_mqtt_client_publish(s_mqtt_client,
         "homeassistant/fan/headwind/config", payload, 0, 1, 1);
 
@@ -352,11 +372,14 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
             ESP_LOGI(TAG_MQTT, "Connected to broker");
             s_mqtt_connected = true;
 
+            char state_topic[128];
+            snprintf(state_topic, sizeof(state_topic),
+                     "%s/state/mqtt", g_cfg.mqtt_topic_prefix);
             esp_mqtt_client_publish(s_mqtt_client,
-                CONFIG_MQTT_TOPIC_PREFIX "/state/mqtt", "connected", 0, 1, 1);
+                state_topic, "connected", 0, 1, 1);
 
             char sub[128];
-            snprintf(sub, sizeof(sub), "%s/command/#", CONFIG_MQTT_TOPIC_PREFIX);
+            snprintf(sub, sizeof(sub), "%s/command/#", g_cfg.mqtt_topic_prefix);
             esp_mqtt_client_subscribe(s_mqtt_client, sub, 1);
             ESP_LOGI(TAG_MQTT, "Subscribed to %s", sub);
 
@@ -404,20 +427,25 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
 static void mqtt_init(void)
 {
     char uri[128];
-    if (strlen(CONFIG_MQTT_USERNAME) > 0) {
+    if (strlen(g_cfg.mqtt_user) > 0) {
         snprintf(uri, sizeof(uri), "mqtt://%s:%s@%s:%d",
-            CONFIG_MQTT_USERNAME, CONFIG_MQTT_PASSWORD,
-            CONFIG_MQTT_BROKER_HOST, CONFIG_MQTT_BROKER_PORT);
+            g_cfg.mqtt_user, g_cfg.mqtt_pass,
+            g_cfg.mqtt_host, g_cfg.mqtt_port);
     } else {
         snprintf(uri, sizeof(uri), "mqtt://%s:%d",
-            CONFIG_MQTT_BROKER_HOST, CONFIG_MQTT_BROKER_PORT);
+            g_cfg.mqtt_host, g_cfg.mqtt_port);
     }
+
+    /* Build LWT topic from runtime prefix */
+    char lwt_topic[128];
+    snprintf(lwt_topic, sizeof(lwt_topic), "%s/state/mqtt",
+             g_cfg.mqtt_topic_prefix);
 
     esp_mqtt_client_config_t cfg = {
         .broker.address.uri       = uri,
-        .credentials.client_id    = CONFIG_MQTT_CLIENT_ID,
+        .credentials.client_id    = g_cfg.mqtt_client_id,
         .session.last_will = {
-            .topic  = CONFIG_MQTT_TOPIC_PREFIX "/state/mqtt",
+            .topic  = lwt_topic,
             .msg    = "disconnected",
             .qos    = 1,
             .retain = 1,
@@ -439,7 +467,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
 {
     if (base == WIFI_EVENT) {
         if (event_id == WIFI_EVENT_STA_START) {
-            ESP_LOGI(TAG_WIFI, "Connecting to SSID: %s", CONFIG_WIFI_SSID);
+            ESP_LOGI(TAG_WIFI, "Connecting to SSID: %s", g_cfg.wifi_ssid);
             esp_wifi_connect();
         } else if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
             ESP_LOGW(TAG_WIFI, "WiFi lost, reconnecting...");
@@ -461,8 +489,6 @@ static void wifi_init(void)
 {
     s_wifi_eg = xEventGroupCreate();
 
-    esp_netif_init();
-    esp_event_loop_create_default();
     esp_netif_create_default_wifi_sta();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -473,13 +499,15 @@ static void wifi_init(void)
     esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                         wifi_event_handler, NULL, NULL);
 
-    wifi_config_t wcfg = {
-        .sta = {
-            .ssid     = CONFIG_WIFI_SSID,
-            .password = CONFIG_WIFI_PASSWORD,
-            .threshold.authmode = WIFI_AUTH_WPA2_PSK,
-        },
-    };
+    wifi_config_t wcfg;
+    memset(&wcfg, 0, sizeof(wcfg));
+    /* wcfg is zero-initialised above, so strings are always null-terminated */
+    strncpy((char *)wcfg.sta.ssid,     g_cfg.wifi_ssid,
+            sizeof(wcfg.sta.ssid) - 1);
+    strncpy((char *)wcfg.sta.password, g_cfg.wifi_password,
+            sizeof(wcfg.sta.password) - 1);
+    wcfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+
     esp_wifi_set_mode(WIFI_MODE_STA);
     esp_wifi_set_config(WIFI_IF_STA, &wcfg);
     esp_wifi_start();
@@ -788,12 +816,52 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "=== Wahoo Headwind Controller ===");
 
-    /* NVS is required for WiFi */
+    /* NVS must be initialised before loading config or starting WiFi */
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
         ESP_ERROR_CHECK(nvs_flash_init());
     }
+
+    /* --- Factory reset via BOOT button (GPIO 0) ---
+     * Hold the button at power-on for CONFIG_FACTORY_RESET_HOLD_MS ms
+     * to erase stored configuration and start the captive portal.
+     */
+    gpio_config_t io_cfg = {
+        .pin_bit_mask = (1ULL << GPIO_NUM_0),
+        .mode         = GPIO_MODE_INPUT,
+        .pull_up_en   = GPIO_PULLUP_ENABLE,
+    };
+    gpio_config(&io_cfg);
+
+    if (gpio_get_level(GPIO_NUM_0) == 0) {
+        ESP_LOGW(TAG, "BOOT button held — waiting %d ms for factory reset...",
+                 CONFIG_FACTORY_RESET_HOLD_MS);
+        vTaskDelay(pdMS_TO_TICKS(CONFIG_FACTORY_RESET_HOLD_MS));
+        if (gpio_get_level(GPIO_NUM_0) == 0) {
+            ESP_LOGW(TAG, "Factory reset triggered — erasing configuration");
+            app_config_erase();
+        }
+    }
+
+    /* --- Load stored configuration --- */
+    esp_netif_init();
+    esp_event_loop_create_default();
+
+    ret = app_config_load(&g_cfg);
+    if (ret != ESP_OK || !app_config_is_set(&g_cfg)) {
+        ESP_LOGW(TAG, "No configuration found (err=%s) — starting captive portal",
+                 esp_err_to_name(ret));
+        captive_portal_start();   /* never returns — restarts device after save */
+    }
+
+    /* Copy the stored MAC address into the BLE scan target */
+    memcpy(s_headwind_mac, g_cfg.headwind_mac, 6);
+
+    ESP_LOGI(TAG, "Config loaded: WiFi=%s  MQTT=%s:%d  MAC=%02X:%02X:%02X:%02X:%02X:%02X",
+             g_cfg.wifi_ssid, g_cfg.mqtt_host, g_cfg.mqtt_port,
+             s_headwind_mac[0], s_headwind_mac[1], s_headwind_mac[2],
+             s_headwind_mac[3], s_headwind_mac[4], s_headwind_mac[5]);
 
     wifi_init();   /* blocks until first connection */
     mqtt_init();
