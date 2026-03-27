@@ -501,7 +501,7 @@ static void wifi_init(void)
 
     wifi_config_t wcfg;
     memset(&wcfg, 0, sizeof(wcfg));
-    /* wcfg is zero-initialised above, so strings are always null-terminated */
+    /* wcfg is zero-initialized above, so strings are always null-terminated */
     strncpy((char *)wcfg.sta.ssid,     g_cfg.wifi_ssid,
             sizeof(wcfg.sta.ssid) - 1);
     strncpy((char *)wcfg.sta.password, g_cfg.wifi_password,

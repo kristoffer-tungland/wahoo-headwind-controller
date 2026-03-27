@@ -15,7 +15,7 @@
 
 /**
  * Start the captive portal.
- * Initialises WiFi in AP mode, launches a DNS task and an HTTP
+ * Initializes WiFi in AP mode, launches a DNS task and an HTTP
  * server, then loops until the user saves the config (after which
  * the device restarts).
  *
