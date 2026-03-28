@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -106,6 +107,7 @@ static EventGroupHandle_t s_wifi_eg;
 /* MQTT */
 static esp_mqtt_client_handle_t s_mqtt_client = NULL;
 static volatile bool s_mqtt_connected = false;
+static char *s_mqtt_uri = NULL;
 
 /* BLE */
 static volatile ble_state_t s_ble_state = BLE_STATE_IDLE;
@@ -269,25 +271,35 @@ static void publish_ha_discovery(void)
         "\"payload_not_available\":\"disconnected\"",
         pfx);
 
-    char payload[1024];
+    #define MQTT_PUBLISH_JSON(topic, fmt, ...) do { \
+        int _n = snprintf(NULL, 0, fmt, __VA_ARGS__); \
+        if (_n < 0) { \
+            ESP_LOGE(TAG_MQTT, "snprintf size calc failed for %s", topic); \
+            break; \
+        } \
+        char *_payload = malloc((size_t)_n + 1); \
+        if (_payload == NULL) { \
+            ESP_LOGE(TAG_MQTT, "OOM building HA payload for %s", topic); \
+            break; \
+        } \
+        snprintf(_payload, (size_t)_n + 1, fmt, __VA_ARGS__); \
+        esp_mqtt_client_publish(s_mqtt_client, topic, _payload, 0, 1, 1); \
+        free(_payload); \
+    } while (0)
 
     /* BLE state sensor */
-    snprintf(payload, sizeof(payload),
+    MQTT_PUBLISH_JSON("homeassistant/sensor/headwind_ble/config",
         "{\"name\":\"Headwind BLE State\","
         "\"unique_id\":\"headwind_ble_state\","
         "\"state_topic\":\"%s/state/ble\","
         "%s,%s}", pfx, avail, dev);
-    esp_mqtt_client_publish(s_mqtt_client,
-        "homeassistant/sensor/headwind_ble/config", payload, 0, 1, 1);
 
     /* Raw notification sensor (diagnostic) */
-    snprintf(payload, sizeof(payload),
+    MQTT_PUBLISH_JSON("homeassistant/sensor/headwind_raw/config",
         "{\"name\":\"Headwind Raw Notify\","
         "\"unique_id\":\"headwind_raw\","
         "\"state_topic\":\"%s/state/raw\","
         "%s,%s}", pfx, avail, dev);
-    esp_mqtt_client_publish(s_mqtt_client,
-        "homeassistant/sensor/headwind_raw/config", payload, 0, 1, 1);
 
     /* Remove previously published entities that are no longer needed */
     esp_mqtt_client_publish(s_mqtt_client,
@@ -300,7 +312,7 @@ static void publish_ha_discovery(void)
         "homeassistant/number/headwind_speed/config",     "", 0, 1, 1);
 
     /* Fan entity — on/off, preset modes (heart_rate/speed/manual), manual speed */
-    snprintf(payload, sizeof(payload),
+    MQTT_PUBLISH_JSON("homeassistant/fan/headwind/config",
         "{\"name\":\"Headwind Fan\","
         "\"unique_id\":\"headwind_fan\","
         "\"command_topic\":\"%s/command/power\","
@@ -317,8 +329,8 @@ static void publish_ha_discovery(void)
         "\"speed_range_min\":20,\"speed_range_max\":100,"
         "%s,%s}",
         pfx, pfx, pfx, pfx, pfx, pfx, avail, dev);
-    esp_mqtt_client_publish(s_mqtt_client,
-        "homeassistant/fan/headwind/config", payload, 0, 1, 1);
+
+    #undef MQTT_PUBLISH_JSON
 
     ESP_LOGI(TAG_MQTT, "HA discovery published");
 }
@@ -426,13 +438,35 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
  * ============================================================ */
 static void mqtt_init(void)
 {
-    char uri[128];
+    free(s_mqtt_uri);
+    s_mqtt_uri = NULL;
+
     if (strlen(g_cfg.mqtt_user) > 0) {
-        snprintf(uri, sizeof(uri), "mqtt://%s:%s@%s:%d",
-            g_cfg.mqtt_user, g_cfg.mqtt_pass,
-            g_cfg.mqtt_host, g_cfg.mqtt_port);
+        int n = snprintf(NULL, 0, "mqtt://%s:%s@%s:%d",
+            g_cfg.mqtt_user, g_cfg.mqtt_pass, g_cfg.mqtt_host, g_cfg.mqtt_port);
+        if (n < 0) {
+            ESP_LOGE(TAG_MQTT, "Failed to build MQTT URI");
+            return;
+        }
+        s_mqtt_uri = malloc((size_t)n + 1);
+        if (s_mqtt_uri == NULL) {
+            ESP_LOGE(TAG_MQTT, "OOM building MQTT URI");
+            return;
+        }
+        snprintf(s_mqtt_uri, (size_t)n + 1, "mqtt://%s:%s@%s:%d",
+            g_cfg.mqtt_user, g_cfg.mqtt_pass, g_cfg.mqtt_host, g_cfg.mqtt_port);
     } else {
-        snprintf(uri, sizeof(uri), "mqtt://%s:%d",
+        int n = snprintf(NULL, 0, "mqtt://%s:%d", g_cfg.mqtt_host, g_cfg.mqtt_port);
+        if (n < 0) {
+            ESP_LOGE(TAG_MQTT, "Failed to build MQTT URI");
+            return;
+        }
+        s_mqtt_uri = malloc((size_t)n + 1);
+        if (s_mqtt_uri == NULL) {
+            ESP_LOGE(TAG_MQTT, "OOM building MQTT URI");
+            return;
+        }
+        snprintf(s_mqtt_uri, (size_t)n + 1, "mqtt://%s:%d",
             g_cfg.mqtt_host, g_cfg.mqtt_port);
     }
 
@@ -442,7 +476,7 @@ static void mqtt_init(void)
              g_cfg.mqtt_topic_prefix);
 
     esp_mqtt_client_config_t cfg = {
-        .broker.address.uri       = uri,
+        .broker.address.uri       = s_mqtt_uri,
         .credentials.client_id    = g_cfg.mqtt_client_id,
         .session.last_will = {
             .topic  = lwt_topic,
@@ -456,7 +490,7 @@ static void mqtt_init(void)
     esp_mqtt_client_register_event(s_mqtt_client, ESP_EVENT_ANY_ID,
                                    mqtt_event_handler, NULL);
     esp_mqtt_client_start(s_mqtt_client);
-    ESP_LOGI(TAG_MQTT, "MQTT client started → %s", uri);
+    ESP_LOGI(TAG_MQTT, "MQTT client started → %s", s_mqtt_uri);
 }
 
 /* ============================================================
